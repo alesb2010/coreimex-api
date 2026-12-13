@@ -94,6 +94,7 @@ await fastify.register(import('@fastify/swagger'), {
       { name: 'Brokerage Invoices', description: 'Brokerage invoice management endpoints' },
       { name: 'Arbitration Rules', description: 'Arbitration rule management endpoints' },
       { name: 'Special Conditions', description: 'Special condition management endpoints' },
+      { name: 'Contract PDF Import', description: 'Extract contacts, arbitration rules, and special conditions from contract PDFs' },
       { name: 'Bank Accounts', description: 'Bank account management endpoints' },
       { name: 'Files', description: 'File upload and management endpoints' },
       { name: 'Authentication', description: 'Authentication endpoints' }
@@ -200,6 +201,7 @@ await fastify.register(import('./routers/brokerageInvoices.js'), { prefix: '/api
 await fastify.register(import('./routers/arbitrationRules.js'), { prefix: '/api/v1/', prisma });
 await fastify.register(import('./routers/paymentTerms.js'), { prefix: '/api/v1/', prisma });
 await fastify.register(import('./routers/specialConditions.js'), { prefix: '/api/v1/', prisma });
+await fastify.register(import('./routers/contractPdfImport.js'), { prefix: '/api/v1/', prisma });
 await fastify.register(import('./routers/bankAccounts.js'), { prefix: '/api/v1/', prisma });
 await fastify.register(import('./routers/files.js'), { prefix: '/api/v1/', prisma });
 await fastify.register(import('./routers/userManagement.js'), { prefix: '/api/v1/', prisma });
