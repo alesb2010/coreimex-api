@@ -1,5 +1,6 @@
 import { extractPdfText, assertReadableContractText } from "../lib/contractPdfText.js";
 import { extractCatalogFromText } from "../lib/contractPdfExtract.js";
+import { applyRecipientCustomer } from "../lib/contractPdfRecipient.js";
 import {
   blankFillContact,
   blankFillCustomer,
@@ -338,7 +339,7 @@ async function contractPdfImportRoutes(fastify, options) {
 
       const text = assertReadableContractText(await extractPdfText(Buffer.concat(chunks)));
       const extracted = await extractCatalogFromText(text, filename);
-      return extracted;
+      return applyRecipientCustomer(extracted, text);
     } catch (error) {
       request.log.error({
         msg: error.message || "Failed to extract the PDF",
