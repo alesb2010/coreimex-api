@@ -2,9 +2,11 @@ import { extractPdfText, assertReadableContractText } from "../lib/contractPdfTe
 import { extractCatalogFromText } from "../lib/contractPdfExtract.js";
 import {
   blankFillContact,
+  blankFillCustomer,
   buildCatalogPlan,
   clauseCreateData,
   contactCreateData,
+  customerCreateData,
   isBrokerName,
   normalizeClause,
   normalizeCompanyName,
@@ -27,6 +29,20 @@ const CATALOG_SELECT = {
     country: true,
     notes: true,
     position: true,
+    customer_id: true,
+  },
+  customers: {
+    id: true,
+    name: true,
+    full_name: true,
+    full_address: true,
+    country: true,
+    tax_id: true,
+    contact_name: true,
+    whatsapp: true,
+    phone: true,
+    email: true,
+    note: true,
   },
   clauses: {
     id: true,
@@ -37,12 +53,13 @@ const CATALOG_SELECT = {
 };
 
 async function loadCatalog(prisma) {
-  const [contacts, arbitrationRules, specialConditions] = await Promise.all([
+  const [contacts, customers, arbitrationRules, specialConditions] = await Promise.all([
     prisma.contact.findMany({ select: CATALOG_SELECT.contacts }),
+    prisma.customer.findMany({ select: CATALOG_SELECT.customers }),
     prisma.arbitrationRule.findMany({ select: CATALOG_SELECT.clauses }),
     prisma.specialCondition.findMany({ select: CATALOG_SELECT.clauses }),
   ]);
-  return { contacts, arbitrationRules, specialConditions };
+  return { contacts, customers, arbitrationRules, specialConditions };
 }
 
 function sendRouteError(reply, error, filename) {
@@ -65,6 +82,17 @@ function indexContacts(contacts) {
   return map;
 }
 
+function indexCustomers(customers) {
+  const map = new Map();
+  for (const customer of customers) {
+    const key =
+      normalizeCompanyName(customer.name || "") ||
+      normalizeCompanyName(customer.full_name || "");
+    if (key && !map.has(key)) map.set(key, customer);
+  }
+  return map;
+}
+
 function indexClauses(records) {
   const map = new Map();
   for (const record of records) {
@@ -74,17 +102,101 @@ function indexClauses(records) {
   return map;
 }
 
-async function commitContacts(prisma, rows, existingContacts) {
-  const byKey = indexContacts(existingContacts);
+async function commitCustomers(prisma, rows, existingCustomers) {
+  const byKey = indexCustomers(existingCustomers);
   const results = { created: 0, updated: 0, skipped: 0, failed: 0, errors: [] };
+  const customerIdByKey = new Map();
+  for (const [key, customer] of byKey) {
+    if (customer?.id) customerIdByKey.set(key, customer.id);
+  }
 
   for (const row of Array.isArray(rows) ? rows : []) {
+    const companyName = String(row?.companyName || "").trim();
+    const key = normalizeCompanyName(companyName);
+
     if (!row || row.selected === false || row.action === "skip") {
       if (row) results.skipped += 1;
       continue;
     }
 
-    const companyName = String(row.companyName || "").trim();
+    if (!companyName || isBrokerName(companyName)) {
+      results.failed += 1;
+      results.errors.push({
+        target: "customer",
+        name: companyName || "Customer",
+        error: companyName ? "Coreimex is the broker and is not imported" : "Missing company name",
+      });
+      continue;
+    }
+
+    try {
+      const existing = byKey.get(key);
+      if (!existing) {
+        const created = await prisma.customer.create({ data: customerCreateData(row) });
+        byKey.set(key, created);
+        if (created?.id) customerIdByKey.set(key, created.id);
+        results.created += 1;
+        continue;
+      }
+
+      const data = blankFillCustomer(existing, row);
+      if (Object.keys(data).length === 0) {
+        results.skipped += 1;
+        continue;
+      }
+      const updated = await prisma.customer.update({
+        where: { id: existing.id },
+        data,
+      });
+      byKey.set(key, { ...existing, ...updated });
+      if (updated?.id) customerIdByKey.set(key, updated.id);
+      results.updated += 1;
+    } catch (error) {
+      results.failed += 1;
+      results.errors.push({
+        target: "customer",
+        name: companyName,
+        error: error.message || "Failed to save customer",
+      });
+    }
+  }
+
+  return { results, customerIdByKey };
+}
+
+async function commitContacts(prisma, rows, existingContacts, customerIdByKey) {
+  const byKey = indexContacts(existingContacts);
+  const results = { created: 0, updated: 0, skipped: 0, failed: 0, errors: [] };
+
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const companyName = String(row?.companyName || "").trim();
+    const key = normalizeCompanyName(companyName);
+    const customerId = customerIdByKey.get(key) || row?.customerId || null;
+
+    if (!row || row.selected === false || row.action === "skip") {
+      const existing = key ? byKey.get(key) : null;
+      if (existing && !existing.customer_id && customerId) {
+        try {
+          const updated = await prisma.contact.update({
+            where: { id: existing.id },
+            data: { customer_id: customerId },
+          });
+          byKey.set(key, { ...existing, ...updated });
+          results.updated += 1;
+        } catch (error) {
+          results.failed += 1;
+          results.errors.push({
+            target: "contact",
+            name: companyName || "Contact",
+            error: error.message || "Failed to link contact to customer",
+          });
+        }
+      } else if (row) {
+        results.skipped += 1;
+      }
+      continue;
+    }
+
     if (!companyName || isBrokerName(companyName)) {
       results.failed += 1;
       results.errors.push({
@@ -96,16 +208,16 @@ async function commitContacts(prisma, rows, existingContacts) {
     }
 
     try {
-      const key = normalizeCompanyName(companyName);
       const existing = byKey.get(key);
+      const payload = customerId ? { ...row, customerId } : row;
       if (!existing) {
-        const created = await prisma.contact.create({ data: contactCreateData(row) });
+        const created = await prisma.contact.create({ data: contactCreateData(payload) });
         byKey.set(key, created);
         results.created += 1;
         continue;
       }
 
-      const data = blankFillContact(existing, row);
+      const data = blankFillContact(existing, payload);
       if (Object.keys(data).length === 0) {
         results.skipped += 1;
         continue;
@@ -192,7 +304,7 @@ async function contractPdfImportRoutes(fastify, options) {
     bodyLimit: 52 * 1024 * 1024,
     schema: {
       tags: ["Contract PDF Import"],
-      summary: "Extract contacts, arbitration, and special conditions from one contract PDF",
+      summary: "Extract customers, contacts, arbitration, and special conditions from one contract PDF",
       security: [{ bearerAuth: [] }],
       consumes: ["multipart/form-data"],
     },
@@ -264,14 +376,20 @@ async function contractPdfImportRoutes(fastify, options) {
     bodyLimit: 20 * 1024 * 1024,
     schema: {
       tags: ["Contract PDF Import"],
-      summary: "Create or fill the reviewed contacts, arbitration rules, and special conditions",
+      summary: "Create or fill the reviewed customers, contacts, arbitration rules, and special conditions",
       security: [{ bearerAuth: [] }],
     },
   }, async (request, reply) => {
     try {
       const body = request.body || {};
       const existing = await loadCatalog(prisma);
-      const contacts = await commitContacts(prisma, body.contacts, existing.contacts);
+      const customersCommit = await commitCustomers(prisma, body.customers, existing.customers);
+      const contacts = await commitContacts(
+        prisma,
+        body.contacts,
+        existing.contacts,
+        customersCommit.customerIdByKey
+      );
       const arbitrationRules = await commitClauses(
         prisma,
         "arbitrationRule",
@@ -286,7 +404,12 @@ async function contractPdfImportRoutes(fastify, options) {
         existing.specialConditions,
         "Imported condition"
       );
-      return { contacts, arbitrationRules, specialConditions };
+      return {
+        customers: customersCommit.results,
+        contacts,
+        arbitrationRules,
+        specialConditions,
+      };
     } catch (error) {
       request.log.error(error);
       return sendRouteError(reply, error);
